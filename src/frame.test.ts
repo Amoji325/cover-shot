@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apply, findFrame, follow, inOrder, invert, squareCrop, squareToQuad, type Point, type Quad } from './frame';
+import { corners, findFrame, follow, inOrder, outside, toBox, within, type Point, type Quad } from './frame';
 
 /** A simple hand: a corner with a finger and a thumb. Angles are in degrees, 0 is right and 90 is up. */
 function hand(at: Point, index: number, thumb: number, reach = 0.2): Point[] {
@@ -59,15 +59,23 @@ it('sorts corners clockwise from the top left', () => {
   expect(inOrder(corners)).toEqual([corners[1], corners[3], corners[0], corners[2]]);
 });
 
-it('straightens a tilted shot and puts it back', () => {
-  const quad: Quad = [{ x: 0.2, y: 0.25 }, { x: 0.7, y: 0.1 }, { x: 0.8, y: 0.75 }, { x: 0.15, y: 0.9 }];
-  const out = squareToQuad(quad);
-  [[0, 0], [1, 0], [1, 1], [0, 1]].forEach(([x, y], i) => {
-    const p = apply(out, { x: x!, y: y! });
-    expect(p.x).toBeCloseTo(quad[i]!.x); expect(p.y).toBeCloseTo(quad[i]!.y);
-  });
-  const back = apply(invert(out), apply(out, { x: 0.37, y: 0.62 }));
-  expect(back.x).toBeCloseTo(0.37); expect(back.y).toBeCloseTo(0.62);
+it('finds the same spot going into a turned box and back out', () => {
+  const box = { x: 0.7, y: 0.4, w: 0.5, h: 0.3, turn: 0.6 };
+  const spot = outside(box, within(box, { x: 0.61, y: 0.52 }));
+  expect(spot.x).toBeCloseTo(0.61);
+  expect(spot.y).toBeCloseTo(0.52);
+});
+
+it('straightens a slight tilt but keeps a big one', () => {
+  const tilted = (turn: number) => toBox(corners({ x: 0.5, y: 0.5, w: 0.4, h: 0.3, turn })).turn;
+  expect(tilted(0.1)).toBe(0);
+  expect(tilted(0.5)).toBeCloseTo(0.5);
+});
+
+it('makes an even box out of a lopsided frame', () => {
+  const box = toBox([{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.2 }, { x: 0.7, y: 0.6 }, { x: 0.3, y: 0.6 }]);
+  expect(box.w).toBeCloseTo(0.5);
+  expect(box.turn).toBeCloseTo(0);
 });
 
 it('smooths shaking more than real movement', () => {
@@ -91,10 +99,4 @@ it('relaxed hands at opposite corners still make an upright frame', () => {
   expect(bottomRight.x).toBeCloseTo(1.08, 1);
   expect(bottomRight.y).toBeCloseTo(0.81, 1);
   expect(Math.abs(topRight.y - topLeft.y)).toBeLessThan(0.05);
-});
-
-it('crops a wide frame to a square instead of squashing it', () => {
-  // Twice as wide as it is tall, on a 2:1 picture.
-  const [across, down] = squareCrop([{ x: 0.2, y: 0.3 }, { x: 0.6, y: 0.3 }, { x: 0.6, y: 0.7 }, { x: 0.2, y: 0.7 }], 2);
-  expect(across / down).toBeCloseTo(0.5);
 });

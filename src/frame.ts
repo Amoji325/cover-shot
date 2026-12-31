@@ -4,12 +4,9 @@
 export interface Point { x: number; y: number }
 /** Top left, top right, bottom right, bottom left. */
 export type Quad = [Point, Point, Point, Point];
-/** A 3 by 3 grid of numbers, row by row. */
-export type Matrix = number[];
-
 const minus = (a: Point, b: Point): Point => ({ x: a.x - b.x, y: a.y - b.y });
 const plus = (a: Point, b: Point, times = 1): Point => ({ x: a.x + b.x * times, y: a.y + b.y * times });
-const mix = (a: Point, b: Point, t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+export const mix = (a: Point, b: Point, t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
 const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y;
 const size = (a: Point) => Math.hypot(a.x, a.y);
 const unit = (a: Point): Point => ({ x: a.x / (size(a) || 1), y: a.y / (size(a) || 1) });
@@ -51,7 +48,7 @@ export function findFrame(hands: Point[][]): Quad | null {
   const bOpens = unit(plus(bUp, bAcross));
   const slanted = Math.abs(aOpens.y - bOpens.y) / 2 > 0.38;
 
-  let corners: Point[];
+  let points: Point[];
   if (dot(aOpens, bOpens) < -0.5 && slanted) {
     // Either finger of the second hand can run along the first hand's index finger.
     const [bAlong, bSide] = dot(aUp, bUp) < dot(aUp, bAcross) ? [bUp, bAcross] : [bAcross, bUp];
@@ -62,20 +59,20 @@ export function findFrame(hands: Point[][]): Quad | null {
     const height = dot(diagonal, along);
     const width = dot(diagonal, side);
     if (height <= 0 || width <= 0) return null; // the hands open away from each other
-    corners = [a.at, plus(a.at, along, height), b.at, plus(a.at, side, width)];
+    points = [a.at, plus(a.at, along, height), b.at, plus(a.at, side, width)];
   } else {
     if (dot(aOpens, minus(b.at, a.at)) <= 0 || dot(bOpens, minus(a.at, b.at)) <= 0) return null;
     const foot = (hand: Corner) => mix(hand.thumb, hand.at, Math.max(0, Math.min(1, (hand.angle - 55) / 25)));
-    corners = [a.index, b.index, foot(b), foot(a)];
+    points = [a.index, b.index, foot(b), foot(a)];
   }
-  const quad = inOrder(corners);
+  const quad = inOrder(points);
   return isUsable(quad) ? quad : null;
 }
 
 /** Sorts four corners clockwise, starting from the top left. */
-export function inOrder(corners: Point[]): Quad {
-  const center = { x: corners.reduce((s, p) => s + p.x, 0) / 4, y: corners.reduce((s, p) => s + p.y, 0) / 4 };
-  const around = [...corners].sort((p, q) => Math.atan2(p.y - center.y, p.x - center.x) - Math.atan2(q.y - center.y, q.x - center.x));
+export function inOrder(points: Point[]): Quad {
+  const center = { x: points.reduce((s, p) => s + p.x, 0) / 4, y: points.reduce((s, p) => s + p.y, 0) / 4 };
+  const around = [...points].sort((p, q) => Math.atan2(p.y - center.y, p.x - center.x) - Math.atan2(q.y - center.y, q.x - center.x));
   const start = around.reduce((best, p, i) => (p.x + p.y < around[best]!.x + around[best]!.y ? i : best), 0);
   return [0, 1, 2, 3].map((i) => around[(start + i) % 4]!) as Quad;
 }
@@ -94,32 +91,36 @@ function isUsable(quad: Quad): boolean {
   return area > 0.012 && Math.max(across / down, down / across) < 5;
 }
 
-/** The transform that stretches a flat square onto the four corners. Its inverse
- *  takes a tilted shot and lays it flat. (Paul Heckbert's square-to-quad method.) */
-export function squareToQuad([p0, p1, p2, p3]: Quad): Matrix {
-  const [dx1, dx2, sx] = [p1.x - p2.x, p3.x - p2.x, p0.x - p1.x + p2.x - p3.x];
-  const [dy1, dy2, sy] = [p1.y - p2.y, p3.y - p2.y, p0.y - p1.y + p2.y - p3.y];
-  const d = dx1 * dy2 - dx2 * dy1;
-  const g = (sx * dy2 - dx2 * sy) / d;
-  const h = (dx1 * sy - sx * dy1) / d;
-  return [
-    p1.x - p0.x + g * p1.x, p3.x - p0.x + h * p3.x, p0.x,
-    p1.y - p0.y + g * p1.y, p3.y - p0.y + h * p3.y, p0.y,
-    g, h, 1,
-  ];
+/** A rectangle that can be turned: its center, its size, and its angle in radians. */
+export interface Box { x: number; y: number; w: number; h: number; turn: number }
+
+/** The tidy rectangle closest to four corners. A slight tilt is nearly always an
+ *  accident, so small angles are straightened. */
+export function toBox([a, b, c, d]: Quad): Box {
+  const middle = mix(mix(a, c, 0.5), mix(b, d, 0.5), 0.5);
+  const across = plus(minus(b, a), minus(c, d));
+  const raw = Math.atan2(across.y, across.x);
+  const [ignore, keep] = [0.14, 0.3];
+  const turn = raw * Math.max(0, Math.min(1, (Math.abs(raw) - ignore) / (keep - ignore)));
+  return { ...middle, w: (distance(a, b) + distance(d, c)) / 2, h: (distance(a, d) + distance(b, c)) / 2, turn };
 }
 
-export function invert(m: Matrix): Matrix {
-  const [a, b, c, d, e, f, g, h, i] = m as [number, number, number, number, number, number, number, number, number];
-  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-  return [e * i - f * h, c * h - b * i, b * f - c * e, f * g - d * i, a * i - c * g, c * d - a * f, d * h - e * g, b * g - a * h, a * e - b * d]
-    .map((v) => v / det);
+/** Where a spot on the screen falls inside a box: 0 to 1 across, 0 to 1 down. */
+export function within(box: Box, p: Point): Point {
+  const [cos, sin] = [Math.cos(box.turn), Math.sin(box.turn)];
+  const away = minus(p, box);
+  return { x: (away.x * cos + away.y * sin) / box.w + 0.5, y: (away.y * cos - away.x * sin) / box.h + 0.5 };
 }
 
-export function apply(m: Matrix, { x, y }: Point): Point {
-  const w = m[6]! * x + m[7]! * y + m[8]!;
-  return { x: (m[0]! * x + m[1]! * y + m[2]!) / w, y: (m[3]! * x + m[4]! * y + m[5]!) / w };
+/** The reverse: where a spot inside a box falls on the screen. */
+export function outside(box: Box, { x, y }: Point): Point {
+  const [cos, sin] = [Math.cos(box.turn), Math.sin(box.turn)];
+  const [across, down] = [(x - 0.5) * box.w, (y - 0.5) * box.h];
+  return { x: box.x + across * cos - down * sin, y: box.y + across * sin + down * cos };
 }
+
+export const corners = (box: Box) =>
+  ([[0, 0], [1, 0], [1, 1], [0, 1]] as const).map(([x, y]) => outside(box, { x, y })) as Quad;
 
 /** Moves toward the new position: slowly for small shakes, quickly for real moves. */
 export function follow(before: Quad, now: Quad): Quad {
@@ -127,16 +128,6 @@ export function follow(before: Quad, now: Quad): Quad {
     const gap = distance(p, now[i]!);
     return mix(p, now[i]!, Math.min(0.9, 0.18 + gap * 9));
   }) as Quad;
-}
-
-/** How much of the frame to keep so it fits a square without stretching anyone's
- *  face, trimming a little off each edge to lose the fingertips. */
-export function squareCrop(quad: Quad, wide: number): [number, number] {
-  const real = quad.map((p) => ({ x: p.x * wide, y: p.y })) as Quad;
-  const across = distance(real[0], real[1]) + distance(real[3], real[2]);
-  const down = distance(real[0], real[3]) + distance(real[1], real[2]);
-  const keep = 0.94;
-  return across > down ? [(keep * down) / across, keep] : [keep, (keep * across) / down];
 }
 
 export const furthestMove = (a: Quad, b: Quad) => Math.max(...a.map((p, i) => distance(p, b[i]!)));

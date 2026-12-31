@@ -1,13 +1,18 @@
-// The hand tracker's files come from its npm package. Copying them into public/
+// The trackers' files come from their npm packages. Copying them into public/
 // means the page loads everything from its own site and nothing from anyone else's.
-import { cpSync, mkdirSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync } from 'node:fs';
 
-const from = 'node_modules/@mediapipe/hands/';
-const to = 'public/hand-tracker/';
-mkdirSync(to, { recursive: true });
-for (const file of [
-  'hands.js', 'hands.binarypb', 'hand_landmark_full.tflite',
-  'hands_solution_packed_assets.data', 'hands_solution_packed_assets_loader.js',
-  'hands_solution_simd_wasm_bin.js', 'hands_solution_simd_wasm_bin.wasm', 'hands_solution_simd_wasm_bin.data',
-  'hands_solution_wasm_bin.js', 'hands_solution_wasm_bin.wasm',
-]) cpSync(from + file, to + file);
+const trackers = {
+  hands: ['hands.js', 'hands.binarypb', 'hand_landmark_full.tflite', 'hands_solution'],
+  pose: ['pose.js', 'pose_web.binarypb', 'pose_landmark_lite.tflite', 'pose_solution'],
+  face_mesh: ['face_mesh.js', 'face_mesh.binarypb', 'face_mesh_solution'],
+};
+const runtime = ['_packed_assets.data', '_packed_assets_loader.js', '_simd_wasm_bin.js', '_simd_wasm_bin.wasm', '_simd_wasm_bin.data', '_wasm_bin.js', '_wasm_bin.wasm'];
+
+rmSync('public/trackers', { recursive: true, force: true });
+for (const [name, files] of Object.entries(trackers)) {
+  mkdirSync(`public/trackers/${name}`, { recursive: true });
+  for (const file of files.flatMap((f) => (f.endsWith('_solution') ? runtime.map((part) => f + part) : [f]))) {
+    cpSync(`node_modules/@mediapipe/${name}/${file}`, `public/trackers/${name}/${file}`);
+  }
+}

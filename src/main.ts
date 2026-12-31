@@ -1,34 +1,36 @@
 import '@fontsource-variable/archivo/standard.css';
 import './styles.css';
-import { driftingFrame, paintScene } from './demo';
-import { findFrame, follow, furthestMove, type Quad } from './frame';
-import { HandTracker } from './hands';
+import { Collage, MOST } from './collage';
+import { DEMO, demoPanes, demoSeen, paintScene, SAMPLE } from './demo';
+import type { Point } from './frame';
+import { Gestures } from './gestures';
+import { drawHints } from './hints';
 import { LOOKS } from './looks';
-import { Stage, type View } from './stage';
+import { Stage } from './stage';
+import { Trackers, type Seen } from './trackers';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const video = $<HTMLVideoElement>('video');
 const canvas = $<HTMLCanvasElement>('stage');
+const hints = $<HTMLCanvasElement>('hints');
 const scene = document.createElement('canvas');
 
-const HOLD_MS = 1100; // how long to keep still before it saves
-const STILL = 0.022; // movement allowed while holding, as a share of the picture
-const LOST_MS = 350; // keep the frame this long if the tracker loses a hand
-const COVER_SIZE = 1200;
+const CLIP_SECONDS = 6;
+const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 let stage: Stage;
-let tracker: HandTracker | undefined;
+let trackers: Trackers | undefined;
 let stream: MediaStream | undefined;
+const collage = new Collage();
+const gestures = new Gestures(collage);
 
-let choice: number | 'mix' = 'mix'; // one look, or a new one for every frame
-let look = 0;
-let quad: Quad | null = null;
-let shown = 0;
-let seenAt = 0;
-let lost = false; // the last look, a while after seeing the hands, didn't find them
-let anchor: Quad | null = null; // where the hands were when they stopped moving
-let stillSince = 0;
-let saved = false; // this frame has been saved; wait for a new one
+let choice: number | 'mix' = 'mix'; // one look, or a different one for every window
+let upNext = 0;
+const born = new Map<number, number>(); // when each window was made, for the fade
+let hovering: number | null = null;
+let message = { text: '', until: 0 };
+let saving = false;
+let before = 0;
 
 // ---- Camera ----
 
@@ -41,7 +43,7 @@ async function start() {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     video.srcObject = stream;
     await video.play();
-    tracker ??= await HandTracker.load();
+    trackers ??= await Trackers.load();
   } catch (error) {
     stop();
     say(explain(error));
@@ -50,19 +52,18 @@ async function start() {
     button.disabled = false;
   }
   stream.getVideoTracks()[0]?.addEventListener('ended', stop);
-  forget();
-  look = choice === 'mix' ? 0 : choice;
   $('intro').hidden = true;
-  $('live').hidden = false;
+  $('live').hidden = $('bar').hidden = false;
 }
 
 function stop() {
   stream?.getTracks().forEach((track) => track.stop());
   stream = undefined;
   video.srcObject = null;
-  forget();
+  gestures.forget();
+  trackers?.forget();
   $('intro').hidden = false;
-  $('live').hidden = true;
+  $('live').hidden = $('bar').hidden = true;
   say('');
 }
 
@@ -75,142 +76,250 @@ function explain(error: unknown): string {
   return 'The hand tracker didn’t load. Reload the page to try again.';
 }
 
-function forget() {
-  quad = null;
-  anchor = null;
-  shown = 0;
-  saved = false;
-}
-
 // ---- Every time the screen refreshes ----
 
 function tick(now: number) {
   requestAnimationFrame(tick);
-  if (stream && tracker && video.videoWidth) live(now);
+  if (stream && trackers && video.videoWidth) live(now);
   else demo(now / 1000);
+  before = now;
 }
 
-function demo(t: number) {
-  resize(960, 600);
+function demo(now: number) {
+  const t = still.matches ? 4 : now;
+  resize(DEMO.width, DEMO.height);
+  stage.mirror = false;
   paintScene(scene, t);
-  const turn = Math.floor(t / 3.6);
-  const current = choice === 'mix' ? turn % LOOKS.length : choice;
-  const part = (t / 3.6) % 1;
-  const fade = choice === 'mix' ? Math.min(1, part * 9, (1 - part) * 9) : 1;
-  stage.draw(scene, { quad: driftingFrame(t), shown: fade, held: 0, look: current, mirror: false });
-  tag(LOOKS[current]!.name);
+  stage.draw(scene, demoPanes(t, choice), demoSeen(t));
+  hints.getContext('2d')!.clearRect(0, 0, hints.width, hints.height);
 }
+
+const shownPanes = (now: number) => [
+  ...collage.panes.map((pane) => ({ ...pane, shown: Math.min(1, (now - (born.get(pane.id) ?? 0)) / 180) })),
+  ...(gestures.draft ? [{ id: 0, look: nextLook(), from: gestures.draft, at: gestures.draft }] : []),
+];
+const seenNow = (): Seen => ({ hands: trackers!.hands, trails: gestures.hands.map((hand) => hand.trail), body: trackers!.body, face: trackers!.face });
+const nextLook = () => (choice === 'mix' ? upNext % LOOKS.length : choice);
 
 function live(now: number) {
   resize(video.videoWidth, video.videoHeight);
-  const wide = video.videoWidth / video.videoHeight;
-  void tracker!.look(video).then((done) => { if (done && stream) track(wide, performance.now()); });
-
-  if (quad && lost) {
-    shown = Math.max(0, shown - 0.08);
-    if (shown === 0) endFrame();
-  } else if (quad) shown = Math.min(1, shown + 0.12);
-
-  const held = anchor && !saved ? Math.min(1, (now - stillSince) / HOLD_MS) : 0;
-  stage.draw(video, view(held));
-  if (quad && held >= 1) keep();
-  tag(quad ? LOOKS[look]!.name : '');
-  if (!quad) say(tracker!.hands.length === 1 ? 'One hand found. Bring in the other one.' : tracker!.hands.length ? 'Spread your thumbs and index fingers into Ls.' : 'Hold up both hands.');
-  else say(saved ? 'Saved. Drop your hands, then make a new frame.' : 'Hold still to save it.');
+  collage.wide = video.videoWidth / video.videoHeight;
+  stage.mirror = true;
+  const panes = shownPanes(now);
+  const needs = new Set(panes.flatMap((pane) => LOOKS[pane.look]!.needs ?? []));
+  void trackers!.look(video, needs).then((done) => { if (done && stream) react(performance.now()); });
+  trackers!.settle();
+  collage.step(Math.min(0.05, (now - before) / 1000));
+  stage.draw(video, panes, seenNow());
+  drawHints(hints, collage, gestures, hovering);
+  say(now < message.until ? message.text : advice());
+  buttons();
 }
 
-const view = (held: number): View => ({ quad, shown, held, look, mirror: true });
-
-/** Takes the newest hand positions and moves the frame toward them. */
-function track(wide: number, now: number) {
-  // Flip left and right to match the mirror. Work in square units, so that a right
-  // angle in real life is a right angle in the numbers too.
-  const hands = tracker!.hands.map((hand) => hand.map((p) => ({ x: (1 - p.x) * wide, y: p.y })));
-  const found = findFrame(hands);
-  if (!found) {
-    lost = now - seenAt > LOST_MS;
-    return;
+function react(now: number) {
+  for (const { type } of gestures.update(trackers!.hands, now)) {
+    if (type === 'made') {
+      const box = gestures.take();
+      const pane = box && collage.add(box, nextLook());
+      if (!pane) continue;
+      born.set(pane.id, now - 180); // it was already showing as a draft
+      upNext += 1;
+      announce(`${LOOKS[pane.look]!.name}. Drop your hands, or pinch it to move it.`);
+    }
+    if (type === 'full') announce(`That’s ${MOST} windows, the most you can have. Throw one away first.`);
+    if (type === 'thrown') announce('Gone. Undo brings it back.');
   }
-  lost = false;
-  const next = found.map((p) => ({ x: p.x / wide, y: p.y })) as Quad;
-  quad = quad ? follow(quad, next) : next;
-  seenAt = now;
-  if (!anchor || furthestMove(anchor, quad) > STILL) { anchor = quad; stillSince = now; }
 }
 
-/** The hands came down. The next frame gets the next look. */
-function endFrame() {
-  forget();
-  if (choice === 'mix') look = (look + 1) % LOOKS.length;
+function advice(): string {
+  if (trackers!.loading) return `Getting the ${trackers!.loading} tracker ready…`;
+  if (gestures.draft) return 'Hold still to keep it.';
+  if (gestures.hands.some((hand) => collage.holding(hand.id))) return 'Drag to move. Let go to drop it.';
+  if (collage.panes.length) return '';
+  const count = trackers!.hands.length;
+  if (count === 0) return 'Hold up both hands.';
+  return count === 1 ? 'One hand found. Bring in the other one.' : 'Spread your thumbs and index fingers into Ls.';
+}
+
+// ---- Mouse, touch and keyboard ----
+
+const spot = (event: MouseEvent): Point => {
+  const box = canvas.getBoundingClientRect();
+  return { x: ((event.clientX - box.left) / box.width) * collage.wide, y: (event.clientY - box.top) / box.height };
+};
+const isLive = () => Boolean(stream && trackers);
+
+function listen() {
+  canvas.addEventListener('pointerdown', (event) => {
+    if (!isLive()) return;
+    if (collage.grab(`pointer-${event.pointerId}`, spot(event), event.timeStamp)) canvas.setPointerCapture(event.pointerId);
+    else collage.chosen = null;
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!isLive()) return;
+    hovering = collage.topAt(spot(event), 0)?.id ?? null;
+    canvas.style.cursor = hovering === null ? '' : event.buttons ? 'grabbing' : 'grab';
+    const who = `pointer-${event.pointerId}`;
+    if (collage.holding(who)) collage.drag(new Map([[who, spot(event)]]), event.timeStamp);
+  });
+  for (const type of ['pointerup', 'pointercancel'] as const) canvas.addEventListener(type, (event) => {
+    if (collage.release(`pointer-${event.pointerId}`) === 'thrown') announce('Gone. Undo brings it back.');
+  });
+  canvas.addEventListener('pointerleave', () => { hovering = null; });
+  canvas.addEventListener('wheel', (event) => {
+    const pane = isLive() && collage.topAt(spot(event), 0);
+    if (!pane) return;
+    event.preventDefault();
+    collage.resize(pane.id, Math.exp(-event.deltaY * 0.0015));
+  }, { passive: false });
+  canvas.addEventListener('keydown', (event) => {
+    const id = collage.chosen ?? collage.panes.at(-1)?.id;
+    if (!isLive() || id === undefined) return;
+    collage.chosen = id;
+    const steps: Record<string, () => void> = {
+      ArrowLeft: () => collage.nudge(id, -0.02, 0), ArrowRight: () => collage.nudge(id, 0.02, 0),
+      ArrowUp: () => collage.nudge(id, 0, -0.02), ArrowDown: () => collage.nudge(id, 0, 0.02),
+      '+': () => collage.resize(id, 1.06), '=': () => collage.resize(id, 1.06), '-': () => collage.resize(id, 0.94),
+      Delete: () => collage.remove(id), Backspace: () => collage.remove(id),
+    };
+    if (!steps[event.key]) return;
+    event.preventDefault();
+    steps[event.key]!();
+  });
+  addEventListener('keydown', (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'z' && isLive() && !(event.target instanceof HTMLInputElement)) { event.preventDefault(); collage.undo(); }
+  });
+
+  $('start').addEventListener('click', start);
+  $('stop').addEventListener('click', stop);
+  $('undo').addEventListener('click', () => collage.undo());
+  $('clear').addEventListener('click', () => collage.clear());
+  $('remove').addEventListener('click', () => { if (collage.chosen !== null) collage.remove(collage.chosen); });
+  $('restyle').addEventListener('click', () => { const pane = collage.find(collage.chosen); if (pane) collage.restyle(pane.id, (pane.look + 1) % LOOKS.length); });
+  $('picture').addEventListener('click', () => void afterCountdown(takePicture));
+  $('clip').addEventListener('click', () => void afterCountdown(recordClip));
+}
+
+function buttons() {
+  const set = (id: string, off: boolean) => { const el = $<HTMLButtonElement>(id); if (el.disabled !== off) el.disabled = off; };
+  const chosen = Boolean(collage.find(collage.chosen));
+  set('restyle', !chosen);
+  set('remove', !chosen);
+  set('undo', !collage.canUndo);
+  set('clear', !collage.panes.length);
+  set('picture', saving);
+  set('clip', saving);
 }
 
 // ---- Saving ----
 
-function keep() {
-  if (!quad || saved) return;
-  saved = true;
-  const cover = stage.save(video, view(0), COVER_SIZE);
-  document.body.classList.add('flash');
-  setTimeout(() => document.body.classList.remove('flash'), 180);
-  cover.toBlob((blob) => {
-    if (!blob) return;
-    const title = $<HTMLInputElement>('title').value.trim() || 'Untitled';
-    const url = URL.createObjectURL(blob);
-    const item = document.createElement('li');
-    const image = new Image();
-    image.src = url;
-    image.alt = `${title}, in the ${LOOKS[look]!.name} look`;
-    const download = document.createElement('a');
-    download.href = url;
-    download.download = `${title.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'cover'}.jpg`;
-    download.textContent = 'Download';
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'link';
-    remove.textContent = 'Delete';
-    remove.addEventListener('click', () => { item.remove(); URL.revokeObjectURL(url); showCrate(); });
-    item.append(image, download, remove);
-    $('covers').prepend(item);
-    showCrate();
-  }, 'image/jpeg', 0.92);
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Gives you time to step back from the keyboard and pose. */
+async function afterCountdown(save: () => Promise<void>) {
+  if (saving) return;
+  saving = true;
+  try {
+    for (let n = 3; n > 0 && isLive(); n -= 1) { $('count').textContent = `${n}`; await wait(800); }
+    $('count').textContent = '';
+    if (isLive()) await save();
+  } finally {
+    $('count').textContent = '';
+    saving = false;
+  }
 }
-const showCrate = () => { $('crate-empty').hidden = $('covers').children.length > 0; };
+
+async function takePicture() {
+  const height = 1440;
+  const width = Math.round((height * collage.wide) / 2) * 2;
+  const picture = stage.picture(video, shownPanes(performance.now()).filter((pane) => pane.id), seenNow(), width, height);
+  $('frame').classList.add('flash');
+  setTimeout(() => $('frame').classList.remove('flash'), 180);
+  const blob = await new Promise<Blob | null>((resolve) => picture.toBlob(resolve, 'image/jpeg', 0.93));
+  if (blob) keep(blob, 'jpg');
+}
+
+async function recordClip() {
+  const type = ['video/mp4;codecs=avc1.42E01F', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((t) => window.MediaRecorder?.isTypeSupported(t));
+  if (!type) { announce('This browser can’t record clips. Save a picture instead.'); return; }
+  const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: type, videoBitsPerSecond: 9_000_000 });
+  const parts: Blob[] = [];
+  recorder.addEventListener('dataavailable', (event) => parts.push(event.data));
+  const finished = new Promise((resolve) => recorder.addEventListener('stop', resolve, { once: true }));
+  recorder.start();
+  $('frame').classList.add('recording');
+  for (let left = CLIP_SECONDS; left > 0 && isLive(); left -= 1) { $('clip').textContent = `Recording… ${left}`; await wait(1000); }
+  recorder.stop();
+  await finished;
+  $('frame').classList.remove('recording');
+  $('clip').textContent = `Record ${CLIP_SECONDS} seconds`;
+  keep(new Blob(parts, { type: type.split(';')[0] }), type.startsWith('video/mp4') ? 'mp4' : 'webm');
+}
+
+let saved = 0;
+function keep(blob: Blob, kind: string) {
+  saved += 1;
+  const url = URL.createObjectURL(blob);
+  const item = document.createElement('li');
+  const isPicture = kind === 'jpg';
+  const view = isPicture ? new Image() : document.createElement('video');
+  view.src = url;
+  if (view instanceof HTMLVideoElement) Object.assign(view, { controls: true, loop: true, muted: true, playsInline: true });
+  else view.alt = `Collage ${saved}`;
+  const download = document.createElement('a');
+  download.href = url;
+  download.download = `cover-shot-${saved}.${kind}`;
+  download.textContent = `Download ${isPicture ? 'picture' : 'clip'}`;
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'link';
+  remove.textContent = 'Delete';
+  const showEmpty = () => { $('crate-empty').hidden = $('saves').children.length > 0; };
+  remove.addEventListener('click', () => { item.remove(); URL.revokeObjectURL(url); showEmpty(); });
+  item.append(view, download, remove);
+  $('saves').prepend(item);
+  showEmpty();
+  announce('Saved. It’s below, ready to download.');
+}
 
 // ---- The page ----
 
 function say(text: string) { const el = $('status'); if (el.textContent !== text) el.textContent = text; }
-function tag(text: string) { const el = $('look-name'); if (el.textContent !== text) el.textContent = text; }
+function announce(text: string) { message = { text, until: performance.now() + 2600 }; }
 
 function resize(width: number, height: number) {
-  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  if (canvas.width === width && canvas.height === height) return;
+  [canvas.width, canvas.height] = [hints.width, hints.height] = [width, height];
 }
 
-/** The look buttons show the real looks, made from the painted scene. */
+/** The look buttons show the real looks, made from the drawn person. */
 function showLooks() {
-  paintScene(scene, 5);
-  const square: Quad = [{ x: 0.24, y: 0.06 }, { x: 0.8, y: 0.06 }, { x: 0.8, y: 0.956 }, { x: 0.24, y: 0.956 }];
-  stage.measure(scene, { quad: square, shown: 1, held: 0, look: 0, mirror: false });
-  const options = [{ name: 'Surprise me', about: 'A new look for every frame', value: 'mix' as const }, ...LOOKS.map((l, i) => ({ ...l, value: i }))];
+  paintScene(scene, 4);
+  stage.mirror = false;
+  const size = 300;
+  const options = [{ name: 'Surprise me', about: 'A new look for every window', value: 'mix' as const }, ...LOOKS.map((look, i) => ({ ...look, value: i }))];
   $('looks').replaceChildren(...options.map(({ name, about, value }) => {
     const label = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'radio';
     input.name = 'look';
     input.checked = choice === value;
-    input.addEventListener('change', () => { choice = value; if (value !== 'mix') look = value; });
-    const picture = value === 'mix' ? document.createElement('span') : stage.save(scene, { quad: square, shown: 1, held: 0, look: value, mirror: false }, 320);
-    picture.className = value === 'mix' ? 'mix' : '';
+    input.addEventListener('change', () => { choice = value; });
+    const picture = document.createElement('canvas');
+    [picture.width, picture.height] = [size, size];
+    const g = picture.getContext('2d')!;
+    const [W, H] = [size * (DEMO.width / DEMO.height), size];
+    const at = { x: W / H / 2, y: 0.5, w: 1, h: 1, turn: 0 };
+    const cut = (look: number, x: number, width: number) => g.drawImage(stage.picture(scene, [{ id: -100 - look, look, from: SAMPLE, at }], demoSeen(4), W, H), (W - H) / 2 + x, 0, width, H, x, 0, width, H);
+    if (value === 'mix') [0, 6, 3, 1].forEach((look, i) => cut(look, (size / 4) * i, size / 4));
+    else cut(value, 0, size);
     const words = document.createElement('span');
-    words.innerHTML = '<b></b><small></small>';
-    words.querySelector('b')!.textContent = name;
-    words.querySelector('small')!.textContent = about;
+    const [title, note] = [document.createElement('b'), document.createElement('small')];
+    [title.textContent, note.textContent] = [name, about];
+    words.append(title, note);
     label.append(input, picture, words);
     return label;
   }));
-}
-
-function readWords() {
-  stage.setWords($<HTMLInputElement>('title').value.trim() || 'Untitled', $<HTMLInputElement>('artist').value.trim() || 'Unknown artist');
 }
 
 async function begin() {
@@ -222,14 +331,15 @@ async function begin() {
     return;
   }
   // Words are drawn onto a picture, so the typeface has to be ready first.
-  await Promise.all(['300', '500', '800', '900'].map((w) => document.fonts.load(`${w} 40px "Archivo Variable"`))).catch(() => undefined);
-  readWords();
+  await Promise.all(['300', '500', '600', '800', '900'].map((w) => document.fonts.load(`${w} 40px "Archivo Variable"`))).catch(() => undefined);
   showLooks();
   let typing: ReturnType<typeof setTimeout>;
-  for (const id of ['title', 'artist']) $(id).addEventListener('input', () => { readWords(); clearTimeout(typing); typing = setTimeout(showLooks, 250); });
-  $('start').addEventListener('click', start);
-  $('stop').addEventListener('click', stop);
-  $('save').addEventListener('click', () => { saved = false; keep(); });
+  for (const id of ['title', 'artist']) $(id).addEventListener('input', () => {
+    stage.words = { title: $<HTMLInputElement>('title').value.trim(), artist: $<HTMLInputElement>('artist').value.trim() };
+    clearTimeout(typing);
+    typing = setTimeout(showLooks, 250);
+  });
+  listen();
   requestAnimationFrame(tick);
 }
 void begin();
