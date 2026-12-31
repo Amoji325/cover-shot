@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cover Shot: make an album cover with your hands</title>
+    <meta name="description" content="Frame anything with your hands and it turns into an album cover, live. It runs in your browser, and the video never leaves your device." />
+    <meta name="theme-color" content="#d5d9e2" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M5 13V5h14M27 19v8H13' fill='none' stroke='%231b1530' stroke-width='6'/%3E%3C/svg%3E" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <div class="top">
+        <div class="stage">
+          <canvas id="stage" width="960" height="600" role="img" aria-label="Live picture with an album cover inside the frame"></canvas>
+          <p id="look-name" class="tag"></p>
+          <p id="status" class="status" role="status"></p>
+        </div>
+        <div class="side">
+          <div id="intro">
+            <h1>Make an album cover with your hands</h1>
+            <p class="lead">Frame anything with your thumbs and index fingers. Whatever is inside turns into a cover.</p>
+            <button type="button" class="button" id="start">Turn on camera</button>
+            <p class="small">The video never leaves this device.</p>
+          </div>
+          <div id="live" hidden>
+            <h2>Hold up your hands like this</h2>
+            <svg class="pose" viewBox="0 0 240 150" role="img" aria-label="Two hands making opposite corners of a rectangle">
+              <rect x="58" y="28" width="124" height="94" class="gap" />
+              <path d="M52 30V128H128M188 120V22H112" />
+            </svg>
+            <p>Make an L with each hand and put them at opposite corners. Two hands side by side works too.</p>
+            <p><b>Hold still for a second to save it.</b> Then drop your hands and make a new frame for the next look.</p>
+            <p><button type="button" class="link" id="save">Save this frame now</button> <button type="button" class="link" id="stop">Turn off camera</button></p>
+          </div>
+        </div>
+      </div>
+
+      <section class="setup" aria-label="Your cover">
+        <div class="fields">
+          <label>Title<input id="title" maxlength="24" value="Long Way Home" autocomplete="off" /></label>
+          <label>Artist<input id="artist" maxlength="24" value="You" autocomplete="off" /></label>
+        </div>
+        <fieldset>
+          <legend>Look</legend>
+          <div class="looks" id="looks"></div>
+        </fieldset>
+      </section>
+
+      <section class="crate" aria-labelledby="crate-title">
+        <h2 id="crate-title">Your covers</h2>
+        <p id="crate-empty">Nothing yet. Covers you save show up here, ready to download.</p>
+        <ul id="covers"></ul>
+      </section>
+
+      <section class="how">
+        <h2>How it works</h2>
+        <ol>
+          <li><b>It finds your hands.</b> A hand tracker marks 21 points on each one, many times a second.</li>
+          <li><b>It finds the corners.</b> Your thumbs and index fingers make two Ls, and simple geometry turns those into a rectangle.</li>
+          <li><b>It repaints the inside.</b> Every pixel in the rectangle goes through the look you picked. The rest of the picture stays normal.</li>
+          <li><b>It straightens the shot.</b> If your hands are tilted, the picture is turned back upright and cropped to a square.</li>
+        </ol>
+      </section>
+    </main>
+    <footer>
+      <p>Built by Amogh Belur with Claude Code.</p>
+      <p><a href="https://github.com/Amoji325/cover-shot">Source code</a></p>
+    </footer>
+    <video id="video" playsinline muted hidden></video>
+  </body>
+</html>

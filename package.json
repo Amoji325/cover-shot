@@ -1,0 +1,21 @@
+{
+  "name": "cover-shot",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "models": "node scripts/copy-models.mjs",
+    "dev": "npm run models && vite",
+    "build": "npm run models && tsc --noEmit && vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^6.0.2",
+    "@mediapipe/hands": "^0.4.1675469240"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
